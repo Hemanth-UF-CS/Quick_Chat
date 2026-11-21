@@ -40,7 +40,7 @@ With a single WebSocket server, every connected client shares memory — easy. W
 **Prerequisites:** Go 1.17+, Node.js 16+, Redis running on `localhost:6379`
 
 ```bash
-git clone https://github.com/S-HEMANTH-REDDY/Quick_Chat.git
+git clone https://github.com/Hemanth-UF-CS/Quick_Chat.git
 cd Quick_Chat
 ```
 
