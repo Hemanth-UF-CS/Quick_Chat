@@ -16,7 +16,7 @@ func InitialiseRedis() *redis.Client {
 		Addr: os.Getenv("REDIS_CONNECTION_STRING"),
 		DB:   0,
 	}
-	
+
 	// Only add password if it's actually set
 	password := os.Getenv("REDIS_PASSWORD")
 	if password != "" && password != "myRedisPassword" {

@@ -1,3 +1,8 @@
+//go:build integration
+
+// Integration checks against a live Redis Stack (RediSearch). Run with:
+//   REDIS_CONNECTION_STRING=localhost:6379 go test -tags integration ./pkg/redisrepo
+
 package redisrepo
 
 import (

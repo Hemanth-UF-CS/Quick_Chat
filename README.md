@@ -2,6 +2,8 @@
 
 A real-time chat platform built with a Go backend and React frontend. Multiple server instances stay in sync via **Redis Pub/Sub** — any message published to one instance is fanned out to all subscribers across the cluster. Message history is served from Redis cache for fast reads without hitting the database on every load.
 
+Based on the tutorial [*Create a chat application in Golang with Redis and ReactJS*](https://levelup.gitconnected.com/create-a-chat-application-in-golang-with-redis-and-reactjs-c75611717f84).
+
 ![QuickChat screenshot](QuickChat.png)
 
 ## Architecture
@@ -73,6 +75,14 @@ cd client && npm start
 ```
 
 App is live at **http://localhost:3000**
+
+## Tests
+
+```bash
+go test ./...                                   # unit tests, no Redis needed
+REDIS_CONNECTION_STRING=localhost:6379 \
+  go test -tags integration ./pkg/redisrepo     # against a live Redis Stack
+```
 
 ## Key design decisions
 

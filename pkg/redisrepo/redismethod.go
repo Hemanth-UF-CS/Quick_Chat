@@ -145,42 +145,42 @@ func FetchChatBetween(username1, username2, fromTS, toTS string) ([]model.Chat, 
 	if err != nil {
 		fromTSInt = 0 // Default to 0 if parsing fails
 	}
-	
+
 	toTSInt, err := parseTimestamp(toTS)
 	if err != nil {
 		toTSInt = time.Now().Unix() // Default to current time if parsing fails
 	}
-	
+
 	// Get all lookup keys for these users
 	pattern1 := fmt.Sprintf("lookup:%s:%s:*", username1, username2)
 	pattern2 := fmt.Sprintf("lookup:%s:%s:*", username2, username1)
-	
+
 	// Find all matching keys
 	keys1, err := redisClient.Keys(context.Background(), pattern1).Result()
 	if err != nil {
 		return nil, err
 	}
-	
+
 	keys2, err := redisClient.Keys(context.Background(), pattern2).Result()
 	if err != nil {
 		return nil, err
 	}
-	
+
 	// Combine and filter by timestamp
 	allKeys := append(keys1, keys2...)
 	var validChatKeys []string
-	
+
 	for _, key := range allKeys {
 		parts := strings.Split(key, ":")
 		if len(parts) != 4 {
 			continue
 		}
-		
+
 		ts, err := parseTimestamp(parts[3])
 		if err != nil {
 			continue
 		}
-		
+
 		if ts >= fromTSInt && ts <= toTSInt {
 			// Get the chat key from the lookup
 			chatKey, err := redisClient.Get(context.Background(), key).Result()
@@ -190,7 +190,7 @@ func FetchChatBetween(username1, username2, fromTS, toTS string) ([]model.Chat, 
 			validChatKeys = append(validChatKeys, chatKey)
 		}
 	}
-	
+
 	// Get the actual chat data
 	var chats []model.Chat
 	for _, chatKey := range validChatKeys {
@@ -198,19 +198,19 @@ func FetchChatBetween(username1, username2, fromTS, toTS string) ([]model.Chat, 
 		if err != nil {
 			continue
 		}
-		
+
 		var chat model.Chat
 		err = json.Unmarshal([]byte(chatData), &chat)
 		if err != nil {
 			continue
 		}
-		
+
 		chats = append(chats, chat)
 	}
-	
+
 	// Sort by timestamp (newest first)
 	sortChatsByTimestampDesc(chats)
-	
+
 	return chats, nil
 }
 

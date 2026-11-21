@@ -51,3 +51,6 @@ yarn-debug.log*
 yarn-error.log*
 
 dist
+# Local Redis snapshot and frontend build output
+dump.rdb
+client/build/
