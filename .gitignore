@@ -54,3 +54,4 @@ dist
 # Local Redis snapshot and frontend build output
 dump.rdb
 client/build/
+.vscode/
