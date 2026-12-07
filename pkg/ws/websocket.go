@@ -2,9 +2,9 @@ package ws
 
 import (
 	"encoding/json"
-	"fmt"
 	"log"
 	"net/http"
+	"sync"
 	"time"
 
 	"gochatapp/model"
@@ -13,9 +13,15 @@ import (
 	"github.com/gorilla/websocket"
 )
 
+const (
+	sendQueueSize = 32
+	messageLimit  = 64 << 10
+	writeTimeout  = 5 * time.Second
+)
+
 type Client struct {
-	Conn     *websocket.Conn
-	Username string
+	Conn *websocket.Conn
+	send chan model.Chat
 }
 
 type Message struct {
@@ -24,128 +30,121 @@ type Message struct {
 	Chat model.Chat `json:"chat,omitempty"`
 }
 
-var clients = make(map[*Client]bool)
-var broadcast = make(chan *model.Chat)
+type hub struct {
+	mu       sync.Mutex
+	clients  map[*Client]string
+	saveChat func(*model.Chat) (string, error)
+}
 
-// We'll need to define an Upgrader
-// this will require a Read and Write buffer size
 var upgrader = websocket.Upgrader{
 	ReadBufferSize:  1024,
 	WriteBufferSize: 1024,
-
-	// We'll need to check the origin of our connection
-	// this will allow us to make requests from our React
-	// development server to here.
-	// For now, we'll do no checking and just allow any connection
-	CheckOrigin: func(r *http.Request) bool { return true },
+	// The local React development server runs on a different port.
+	CheckOrigin: func(*http.Request) bool { return true },
 }
 
-// define our WebSocket endpoint
-func serveWs(w http.ResponseWriter, r *http.Request) {
-	fmt.Println(r.Host, r.URL.Query())
-
-	// upgrade this connection to a WebSocket
-	// connection
-	ws, err := upgrader.Upgrade(w, r, nil)
+func (h *hub) serveWS(w http.ResponseWriter, r *http.Request) {
+	conn, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
-		log.Println(err)
+		return
 	}
+	conn.SetReadLimit(messageLimit)
 
-	client := &Client{Conn: ws}
-	// register client
-	clients[client] = true
-	fmt.Println("clients", len(clients), clients, ws.RemoteAddr())
+	client := &Client{Conn: conn, send: make(chan model.Chat, sendQueueSize)}
+	defer conn.Close()
+	defer h.remove(client)
 
-	// listen indefinitely for new messages coming
-	// through on our WebSocket connection
-	receiver(client)
+	var hello Message
+	if err := conn.ReadJSON(&hello); err != nil || hello.Type != "bootup" || hello.User == "" {
+		return
+	}
+	h.mu.Lock()
+	h.clients[client] = hello.User
+	h.mu.Unlock()
+	go client.writeMessages()
 
-	fmt.Println("exiting", ws.RemoteAddr().String())
-	delete(clients, client)
-}
-
-// define a receiver which will listen for
-// new messages being sent to our WebSocket
-// endpoint
-func receiver(client *Client) {
 	for {
-		// read in a message
-		// readMessage returns messageType, message, err
-		// messageType: 1-> Text Message, 2 -> Binary Message
-		_, p, err := client.Conn.ReadMessage()
+		var incoming Message
+		_, payload, err := conn.ReadMessage()
 		if err != nil {
-			log.Println(err)
+			return
+		}
+		if err := json.Unmarshal(payload, &incoming); err != nil {
+			continue
+		}
+		if incoming.Type != "message" || incoming.Chat.To == "" {
+			continue
+		}
+		chat := incoming.Chat
+		chat.From = hello.User
+		chat.Timestamp = time.Now().Unix()
+
+		id, err := h.saveChat(&chat)
+		if err != nil {
+			log.Println("unable to save WebSocket chat")
 			return
 		}
 
-		m := &Message{}
+		chat.ID = id
+		h.publish(chat)
+	}
+}
 
-		err = json.Unmarshal(p, m)
-		if err != nil {
-			log.Println("error while unmarshaling chat", err)
+func (c *Client) writeMessages() {
+	defer c.Conn.Close()
+	for chat := range c.send {
+		if err := c.Conn.SetWriteDeadline(time.Now().Add(writeTimeout)); err != nil {
+			return
+		}
+		if err := c.Conn.WriteJSON(chat); err != nil {
+			return
+		}
+	}
+}
+
+func (h *hub) remove(client *Client) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if _, present := h.clients[client]; present {
+		delete(h.clients, client)
+		close(client.send)
+	}
+}
+
+func (h *hub) publish(chat model.Chat) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	for client, username := range h.clients {
+		if username != chat.From && username != chat.To {
 			continue
 		}
-
-		fmt.Println("host", client.Conn.RemoteAddr())
-		if m.Type == "bootup" {
-			// do mapping on bootup
-			client.Username = m.User
-			fmt.Println("client successfully mapped", &client, client, client.Username)
-		} else {
-			fmt.Println("received message", m.Type, m.Chat)
-			c := m.Chat
-			c.Timestamp = time.Now().Unix()
-
-			// save in redis
-			id, err := redisrepo.CreateChat(&c)
-			if err != nil {
-				log.Println("error while saving chat in redis", err)
-				return
-			}
-
-			c.ID = id
-			broadcast <- &c
+		select {
+		case client.send <- chat:
+		default:
+			delete(h.clients, client)
+			close(client.send)
+			client.Conn.Close()
 		}
 	}
-}
-
-func broadcaster() {
-	for {
-		message := <-broadcast
-		// send to every client that is currently connected
-		fmt.Println("new message", message)
-
-		for client := range clients {
-			// send message only to involved users
-			fmt.Println("username:", client.Username,
-				"from:", message.From,
-				"to:", message.To)
-
-			if client.Username == message.From || client.Username == message.To {
-				err := client.Conn.WriteJSON(message)
-				if err != nil {
-					log.Printf("Websocket error: %s", err)
-					client.Conn.Close()
-					delete(clients, client)
-				}
-			}
-		}
-	}
-}
-
-func setupRoutes() {
-	http.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprintf(w, "Simple Server")
-	})
-	// map our `/ws` endpoint to the `serveWs` function
-	http.HandleFunc("/ws", serveWs)
 }
 
 func StartWebsocketServer() {
 	redisClient := redisrepo.InitialiseRedis()
 	defer redisClient.Close()
 
-	go broadcaster()
-	setupRoutes()
-	http.ListenAndServe(":8081", nil)
+	h := &hub{clients: make(map[*Client]string), saveChat: redisrepo.CreateChat}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/ws", h.serveWS)
+	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
+		w.Write([]byte("Simple Server"))
+	})
+	server := &http.Server{
+		Addr:              ":8081",
+		Handler:           mux,
+		ReadHeaderTimeout: 5 * time.Second,
+	}
+	if err := server.ListenAndServe(); err != nil {
+		log.Printf("WebSocket server stopped: %v", err)
+	}
 }

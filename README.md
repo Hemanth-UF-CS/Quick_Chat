@@ -1,6 +1,7 @@
 # QuickChat — Instant Messaging Platform
 
-A real-time chat platform built with a Go backend and React frontend. Multiple server instances stay in sync via **Redis Pub/Sub** — any message published to one instance is fanned out to all subscribers across the cluster. Message history is served from Redis cache for fast reads without hitting the database on every load.
+A local real-time chat demo built with Go and React. One WebSocket server delivers
+messages to connected participants, while Redis stores users, contact lists, and chat history.
 
 Based on the tutorial [*Create a chat application in Golang with Redis and ReactJS*](https://levelup.gitconnected.com/create-a-chat-application-in-golang-with-redis-and-reactjs-c75611717f84).
 
@@ -9,22 +10,10 @@ Based on the tutorial [*Create a chat application in Golang with Redis and React
 ## Architecture
 
 ```
- ┌────────────┐  WebSocket   ┌──────────────────┐
- │  Browser A │ ───────────► │  Go WS server :8081│
- └────────────┘              │                  │
-                             │  pub/sub channel  ├──► Redis Pub/Sub ◄──┐
- ┌────────────┐  WebSocket   │                  │                      │
- │  Browser B │ ───────────► │  Go WS server :8081│ (scale horizontally) │
- └────────────┘              └──────────────────┘                      │
-                                       ▲                               │
- ┌────────────┐  REST :8080  ┌──────────────────┐                      │
- │  Browser   │ ───────────► │  Go HTTP server  │──────────────────────┘
- │ (history)  │ ◄─────────── │  (messages, users)│  Redis cache (history)
- └────────────┘              └──────────────────┘
+Browser ── WebSocket :8081 ── Go socket hub ── Redis
+   │                                             ▲
+   └────── REST :8080 ─────── Go HTTP API ────────┘
 ```
-
-**Why Redis Pub/Sub?**
-With a single WebSocket server, every connected client shares memory — easy. With multiple instances, you need a message bus so that a message delivered to server A reaches clients connected to server B. Redis Pub/Sub is the fanout layer; each server subscribes to the channel and broadcasts to its local clients.
 
 ## Tech stack
 
@@ -32,14 +21,14 @@ With a single WebSocket server, every connected client shares memory — easy. W
 |---|---|
 | Backend HTTP | Go · Gorilla Mux |
 | Backend WebSocket | Go · Gorilla WebSocket |
-| Message fanout | Redis Pub/Sub |
-| History cache | Redis (list / sorted set) |
+| Live message fanout | In-process WebSocket hub |
+| History store | Redis (string values and sorted sets) |
 | Frontend | React |
 | CORS | rs/cors |
 
 ## Local setup
 
-**Prerequisites:** Go 1.17+, Node.js 16+, Redis running on `localhost:6379`
+**Prerequisites:** Go 1.22+, Node.js 16+, Redis running on `localhost:6379`
 
 ```bash
 git clone https://github.com/Hemanth-UF-CS/Quick_Chat.git
@@ -48,12 +37,15 @@ cd Quick_Chat
 
 Copy the example env file and configure:
 ```bash
-cp .env.example .env   # set REDIS_ADDR if not localhost:6379
+cat > .env <<'EOF'
+REDIS_CONNECTION_STRING=localhost:6379
+REDIS_PASSWORD=
+EOF
 ```
 
 Install Go dependencies:
 ```bash
-go mod tidy
+go mod download
 ```
 
 Install frontend dependencies:
@@ -79,15 +71,17 @@ App is live at **http://localhost:3000**
 ## Tests
 
 ```bash
-go test ./...                                   # unit tests, no Redis needed
+go test -race ./...                             # unit and loopback WebSocket tests
 REDIS_CONNECTION_STRING=localhost:6379 \
-  go test -tags integration ./pkg/redisrepo     # against a live Redis Stack
+  go test -tags integration ./pkg/redisrepo     # against a live Redis instance
 ```
 
 ## Key design decisions
 
-**Thread-safe hub:** The WebSocket hub manages client registration and broadcast in a single goroutine with a `select` loop — no mutex needed for the client map.
+The hub protects connection membership with a mutex. Each registered connection
+has one writer and a bounded queue. A saturated connection is closed, so it cannot
+block delivery to other clients. Accepted messages are persisted before fanout.
 
-**Redis Pub/Sub fanout:** Each WS server instance subscribes to a shared channel. On message receipt, it publishes to Redis; the subscription goroutine fans the message out to all local clients.
-
-**History on connect:** When a client connects, recent messages are fetched from a Redis list (O(1) range read), not the database — keeping connection setup fast under concurrent load.
+Cross-instance fanout, reconnect with history reconciliation, and authenticated
+WebSocket sessions remain future work. Use the app on a trusted local development
+network. The demo uses client-asserted socket identities and has no server-issued sessions.
